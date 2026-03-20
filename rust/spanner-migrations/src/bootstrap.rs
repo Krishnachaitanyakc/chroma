@@ -22,11 +22,15 @@ pub async fn bootstrap_emulator(
     // Configure client to connect to emulator
     let admin_client_config = AdminClientConfig {
         environment: Environment::Emulator(emulator.grpc_endpoint().to_string()),
-        timeout: Duration::from_secs(30),
-        connect_timeout: Duration::from_secs(30),
-        http2_keep_alive_interval: None,
-        keep_alive_timeout: None,
-        keep_alive_while_idle: None,
+        timeout: Duration::from_secs(emulator.channel.timeout_secs),
+        connect_timeout: Duration::from_secs(emulator.channel.connect_timeout_secs),
+        http2_keep_alive_interval: Some(Duration::from_secs(
+            emulator.channel.http2_keep_alive_interval_secs,
+        )),
+        keep_alive_timeout: Some(Duration::from_secs(
+            emulator.channel.keep_alive_timeout_secs,
+        )),
+        keep_alive_while_idle: Some(emulator.channel.keep_alive_while_idle),
     };
 
     let admin_client = AdminClient::new(admin_client_config).await?;

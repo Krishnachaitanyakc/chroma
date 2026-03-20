@@ -40,9 +40,9 @@ fn to_channel_config(cfg: &SpannerChannelConfig) -> ChannelConfig {
         num_channels: cfg.num_channels,
         connect_timeout: Duration::from_secs(cfg.connect_timeout_secs),
         timeout: Duration::from_secs(cfg.timeout_secs),
-        http2_keep_alive_interval: None,
-        keep_alive_timeout: None,
-        keep_alive_while_idle: None,
+        http2_keep_alive_interval: Some(Duration::from_secs(cfg.http2_keep_alive_interval_secs)),
+        keep_alive_timeout: Some(Duration::from_secs(cfg.keep_alive_timeout_secs)),
+        keep_alive_while_idle: Some(cfg.keep_alive_while_idle),
     }
 }
 
@@ -138,11 +138,15 @@ pub async fn run_migrations(
             };
             let admin_client_config = AdminClientConfig {
                 environment: Environment::Emulator(emulator.grpc_endpoint()),
-                timeout: Duration::from_secs(30),
-                connect_timeout: Duration::from_secs(30),
-                http2_keep_alive_interval: None,
-                keep_alive_timeout: None,
-                keep_alive_while_idle: None,
+                timeout: Duration::from_secs(emulator.channel.timeout_secs),
+                connect_timeout: Duration::from_secs(emulator.channel.connect_timeout_secs),
+                http2_keep_alive_interval: Some(Duration::from_secs(
+                    emulator.channel.http2_keep_alive_interval_secs,
+                )),
+                keep_alive_timeout: Some(Duration::from_secs(
+                    emulator.channel.keep_alive_timeout_secs,
+                )),
+                keep_alive_while_idle: Some(emulator.channel.keep_alive_while_idle),
             };
 
             tracing::info!(
@@ -159,10 +163,19 @@ pub async fn run_migrations(
                 .map_err(|e| RunMigrationsError::ClientConfigError(e.to_string()))?;
             client_config.session_config = session_config;
             client_config.channel_config = channel_config;
-            let admin_client_config = AdminClientConfig::default()
+            let mut admin_client_config = AdminClientConfig::default()
                 .with_auth()
                 .await
                 .map_err(|e| RunMigrationsError::ClientConfigError(e.to_string()))?;
+            admin_client_config.timeout = Duration::from_secs(gcp.channel.timeout_secs);
+            admin_client_config.connect_timeout =
+                Duration::from_secs(gcp.channel.connect_timeout_secs);
+            admin_client_config.http2_keep_alive_interval = Some(Duration::from_secs(
+                gcp.channel.http2_keep_alive_interval_secs,
+            ));
+            admin_client_config.keep_alive_timeout =
+                Some(Duration::from_secs(gcp.channel.keep_alive_timeout_secs));
+            admin_client_config.keep_alive_while_idle = Some(gcp.channel.keep_alive_while_idle);
 
             tracing::info!(
                 "Connecting to Spanner database {} in gcp",
