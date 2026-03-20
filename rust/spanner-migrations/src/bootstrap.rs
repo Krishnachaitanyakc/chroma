@@ -1,5 +1,7 @@
 //! Bootstrap functionality for Spanner emulator.
 
+use std::time::Duration;
+
 use chroma_config::spanner::SpannerEmulatorConfig;
 use google_cloud_gax::conn::Environment;
 use google_cloud_googleapis::spanner::admin::database::v1::CreateDatabaseRequest;
@@ -20,6 +22,11 @@ pub async fn bootstrap_emulator(
     // Configure client to connect to emulator
     let admin_client_config = AdminClientConfig {
         environment: Environment::Emulator(emulator.grpc_endpoint().to_string()),
+        timeout: Duration::from_secs(30),
+        connect_timeout: Duration::from_secs(30),
+        http2_keep_alive_interval: None,
+        keep_alive_timeout: None,
+        keep_alive_while_idle: None,
     };
 
     let admin_client = AdminClient::new(admin_client_config).await?;

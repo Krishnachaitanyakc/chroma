@@ -102,6 +102,9 @@ fn to_channel_config(cfg: &SpannerChannelConfig) -> ChannelConfig {
         num_channels: cfg.num_channels,
         connect_timeout: Duration::from_secs(cfg.connect_timeout_secs),
         timeout: Duration::from_secs(cfg.timeout_secs),
+        http2_keep_alive_interval: Some(Duration::from_secs(30)),
+        keep_alive_timeout: Some(Duration::from_secs(30)),
+        keep_alive_while_idle: Some(true),
     }
 }
 
@@ -3619,6 +3622,8 @@ mod tests {
     use std::pin::Pin;
     use std::{str::FromStr, sync::Arc};
 
+    use rand::Rng;
+
     use super::*;
     use crate::state_hash_table::Value;
 
@@ -4886,6 +4891,7 @@ mod tests {
         let dtor = Box::pin(async move {
             let admin_client_config = AdminClientConfig {
                 environment: Environment::Emulator(dtor_emulator.grpc_endpoint()),
+                ..Default::default()
             };
             let admin_client = AdminClient::new(admin_client_config)
                 .await

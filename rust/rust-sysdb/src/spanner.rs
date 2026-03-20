@@ -48,6 +48,9 @@ fn to_channel_config(cfg: &SpannerChannelConfig) -> ChannelConfig {
         num_channels: cfg.num_channels,
         connect_timeout: Duration::from_secs(cfg.connect_timeout_secs),
         timeout: Duration::from_secs(cfg.timeout_secs),
+        http2_keep_alive_interval: None,
+        keep_alive_timeout: None,
+        keep_alive_while_idle: None,
     }
 }
 
@@ -2059,6 +2062,7 @@ impl SpannerBackend {
             SpannerConfig::Emulator(emulator) => {
                 let admin_config = AdminClientConfig {
                     environment: Environment::Emulator(emulator.grpc_endpoint()),
+                    ..Default::default()
                 };
                 let client = AdminClient::new(admin_config).await.map_err(|e| {
                     SysDbError::Internal(format!("Failed to create admin client: {}", e))

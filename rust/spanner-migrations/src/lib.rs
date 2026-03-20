@@ -40,6 +40,9 @@ fn to_channel_config(cfg: &SpannerChannelConfig) -> ChannelConfig {
         num_channels: cfg.num_channels,
         connect_timeout: Duration::from_secs(cfg.connect_timeout_secs),
         timeout: Duration::from_secs(cfg.timeout_secs),
+        http2_keep_alive_interval: None,
+        keep_alive_timeout: None,
+        keep_alive_while_idle: None,
     }
 }
 
@@ -135,6 +138,11 @@ pub async fn run_migrations(
             };
             let admin_client_config = AdminClientConfig {
                 environment: Environment::Emulator(emulator.grpc_endpoint()),
+                timeout: Duration::from_secs(30),
+                connect_timeout: Duration::from_secs(30),
+                http2_keep_alive_interval: None,
+                keep_alive_timeout: None,
+                keep_alive_while_idle: None,
             };
 
             tracing::info!(
