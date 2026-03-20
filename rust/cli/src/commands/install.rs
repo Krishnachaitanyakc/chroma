@@ -301,8 +301,8 @@ async fn download_s3_file(url: &str, path: &str) -> Result<(), Box<dyn std::erro
 
     use futures_util::StreamExt;
     while let Some(item) = stream.next().await {
-        let chunk = item?;
-        dest.write_all(&chunk)?;
+        let chunk: bytes::Bytes = item?;
+        dest.write_all(chunk.as_ref())?;
         downloaded += chunk.len() as u64;
         progress_bar.set_position(downloaded);
     }
