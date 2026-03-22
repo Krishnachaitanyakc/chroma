@@ -120,24 +120,38 @@ impl ManifestManager {
                 ));
             }
         }
-        spanner
-            .read_write_transaction(|tx| {
-                let mutations = mutations.clone();
-                Box::pin(async move {
-                    tx.buffer_write(mutations);
-                    Ok::<_, google_cloud_spanner::session::SessionError>(())
+        let exp_backoff = ExponentialBackoff::new(2_000.0, 1_500.0);
+        for _ in 0..3 {
+            let res = spanner
+                .read_write_transaction(|tx| {
+                    let mutations = mutations.clone();
+                    Box::pin(async move {
+                        tx.buffer_write(mutations);
+                        Ok::<_, google_cloud_spanner::session::SessionError>(())
+                    })
                 })
-            })
-            .await
-            .map_err(|err| match err {
-                google_cloud_spanner::session::SessionError::GRPC(status)
+                .await;
+            match res {
+                Ok(_) => return Ok(()),
+                Err(google_cloud_spanner::session::SessionError::GRPC(ref status))
                     if status.code() == Code::AlreadyExists =>
                 {
-                    Error::LogContentionRetry
+                    return Err(Error::LogContentionRetry);
                 }
-                err => err.into(),
-            })?;
-        Ok(())
+                Err(google_cloud_spanner::session::SessionError::GRPC(ref status))
+                    if status.code() == Code::Aborted =>
+                {
+                    let mut backoff = exp_backoff.next();
+                    if backoff > Duration::from_secs(10) {
+                        backoff = Duration::from_secs(10);
+                    }
+                    tokio::time::sleep(backoff).await;
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(Error::Backoff)
     }
 
     /// Manifest storers and accessors
@@ -735,12 +749,14 @@ impl ManifestPublisher<FragmentUuid> for ManifestManager {
     /// Apply a garbage file to the manifest.
     async fn apply_garbage(&self, garbage: Garbage) -> Result<(), Error> {
         garbage.check_invariants_for_repl()?;
-        let mut acc = Setsum::default();
-        let _cr = self
-            .spanner
-            .read_write_transaction(|tx| {
-                let mut stmt1 = Statement::new(
-                    "
+        let exp_backoff = ExponentialBackoff::new(2_000.0, 1_500.0);
+        for _ in 0..3 {
+            let mut acc = Setsum::default();
+            let res = self
+                .spanner
+                .read_write_transaction(|tx| {
+                    let mut stmt1 = Statement::new(
+                        "
                     SELECT fragments.ident, setsum, position_limit
                     FROM fragments
                         INNER JOIN fragment_regions
@@ -750,24 +766,24 @@ impl ManifestPublisher<FragmentUuid> for ManifestManager {
                         AND fragments.position_limit <= @threshold
                         AND fragment_regions.region = @local_region
                 ",
-                );
-                let log_id = self.log_id.to_string();
-                stmt1.add_param("log_id", &log_id);
-                stmt1.add_param("threshold", &(garbage.first_to_keep.offset() as i64));
-                stmt1.add_param("local_region", &self.local_region);
-                let mut stmt2 = Statement::new(
-                    "
+                    );
+                    let log_id = self.log_id.to_string();
+                    stmt1.add_param("log_id", &log_id);
+                    stmt1.add_param("threshold", &(garbage.first_to_keep.offset() as i64));
+                    stmt1.add_param("local_region", &self.local_region);
+                    let mut stmt2 = Statement::new(
+                        "
                     SELECT collected
                     FROM manifest_regions
                     WHERE manifest_regions.log_id = @log_id
                         AND manifest_regions.region = @local_region
                     LIMIT 1
                 ",
-                );
-                stmt2.add_param("log_id", &log_id);
-                stmt2.add_param("local_region", &self.local_region);
-                let mut stmt3 = Statement::new(
-                    "
+                    );
+                    stmt2.add_param("log_id", &log_id);
+                    stmt2.add_param("local_region", &self.local_region);
+                    let mut stmt3 = Statement::new(
+                        "
                     SELECT fragments.ident, fragments.path, count(fragment_regions.region) as c
                     FROM fragments
                         INNER JOIN fragment_regions
@@ -778,67 +794,81 @@ impl ManifestPublisher<FragmentUuid> for ManifestManager {
                     GROUP BY fragments.ident, fragments.path
                     HAVING c <= 1
                 ",
-                );
-                stmt3.add_param("log_id", &log_id);
-                stmt3.add_param("threshold", &(garbage.first_to_keep.offset() as i64));
-                stmt3.add_param("local_region", &self.local_region);
-                let local_region = self.local_region.clone();
-                let new_initial_offset = garbage.first_to_keep.offset() as i64;
-                Box::pin(async move {
-                    let mut query = tx.query(stmt2).await?;
-                    let Some(row) = query.next().await? else {
-                        return Err(Error::UninitializedLog);
-                    };
-                    let collected = row.column_by_name::<String>("collected")?;
-                    let collected = Setsum::from_hexdigest(&collected).ok_or_else(|| {
-                        Error::CorruptGarbage(format!("invalid setsum hexdigest: {collected}"))
-                    })?;
-                    let mut iter = tx.query(stmt1).await?;
-                    let mut mutations = vec![];
-                    let mut selected: HashSet<String> = HashSet::default();
-                    while let Some(row) = iter.next().await? {
-                        let cur = row.column_by_name::<String>("setsum")?;
-                        let cur = Setsum::from_hexdigest(&cur).ok_or_else(|| {
-                            Error::CorruptGarbage(format!("invalid setsum hexdigest: {cur}"))
+                    );
+                    stmt3.add_param("log_id", &log_id);
+                    stmt3.add_param("threshold", &(garbage.first_to_keep.offset() as i64));
+                    stmt3.add_param("local_region", &self.local_region);
+                    let local_region = self.local_region.clone();
+                    let new_initial_offset = garbage.first_to_keep.offset() as i64;
+                    Box::pin(async move {
+                        let mut query = tx.query(stmt2).await?;
+                        let Some(row) = query.next().await? else {
+                            return Err(Error::UninitializedLog);
+                        };
+                        let collected = row.column_by_name::<String>("collected")?;
+                        let collected = Setsum::from_hexdigest(&collected).ok_or_else(|| {
+                            Error::CorruptGarbage(format!("invalid setsum hexdigest: {collected}"))
                         })?;
-                        acc += cur;
-                        let ident = row.column_by_name::<String>("ident")?;
-                        mutations.push(delete(
-                            "fragment_regions",
-                            Key::composite(&[&log_id, &ident, &local_region]),
-                        ));
-                        selected.insert(ident);
-                    }
-                    let collected = collected + acc;
-                    mutations.push(update(
-                        "manifest_regions",
-                        &["log_id", "region", "collected", "initial_offset"],
-                        &[
-                            &log_id,
-                            &local_region,
-                            &collected.hexdigest(),
-                            &new_initial_offset,
-                        ],
-                    ));
-                    let mut query = tx.query(stmt3).await?;
-                    while let Some(row) = query.next().await? {
-                        let ident = row.column_by_name::<String>("ident")?;
-                        if selected.contains(&ident) {
-                            mutations.push(delete("fragments", Key::composite(&[&log_id, &ident])));
+                        let mut iter = tx.query(stmt1).await?;
+                        let mut mutations = vec![];
+                        let mut selected: HashSet<String> = HashSet::default();
+                        while let Some(row) = iter.next().await? {
+                            let cur = row.column_by_name::<String>("setsum")?;
+                            let cur = Setsum::from_hexdigest(&cur).ok_or_else(|| {
+                                Error::CorruptGarbage(format!("invalid setsum hexdigest: {cur}"))
+                            })?;
+                            acc += cur;
+                            let ident = row.column_by_name::<String>("ident")?;
+                            mutations.push(delete(
+                                "fragment_regions",
+                                Key::composite(&[&log_id, &ident, &local_region]),
+                            ));
+                            selected.insert(ident);
                         }
-                    }
-                    if acc == garbage.setsum_to_discard {
-                        tx.buffer_write(mutations);
-                        Ok::<_, Error>(())
-                    } else {
-                        Err(Error::GarbageCollection(
-                            "setsum to discard does not match available fragments".to_string(),
-                        ))
-                    }
+                        let collected = collected + acc;
+                        mutations.push(update(
+                            "manifest_regions",
+                            &["log_id", "region", "collected", "initial_offset"],
+                            &[
+                                &log_id,
+                                &local_region,
+                                &collected.hexdigest(),
+                                &new_initial_offset,
+                            ],
+                        ));
+                        let mut query = tx.query(stmt3).await?;
+                        while let Some(row) = query.next().await? {
+                            let ident = row.column_by_name::<String>("ident")?;
+                            if selected.contains(&ident) {
+                                mutations
+                                    .push(delete("fragments", Key::composite(&[&log_id, &ident])));
+                            }
+                        }
+                        if acc == garbage.setsum_to_discard {
+                            tx.buffer_write(mutations);
+                            Ok::<_, Error>(())
+                        } else {
+                            Err(Error::GarbageCollection(
+                                "setsum to discard does not match available fragments".to_string(),
+                            ))
+                        }
+                    })
                 })
-            })
-            .await?;
-        Ok(())
+                .await;
+            match res {
+                Ok(_) => return Ok(()),
+                Err(ref err) if err.is_aborted() => {
+                    let mut backoff = exp_backoff.next();
+                    if backoff > Duration::from_secs(10) {
+                        backoff = Duration::from_secs(10);
+                    }
+                    tokio::time::sleep(backoff).await;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Error::Backoff)
     }
 
     /// Compute the garbage assuming at least log position will be kept.

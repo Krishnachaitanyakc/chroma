@@ -134,10 +134,26 @@ pub enum Error {
 }
 
 impl Error {
+    /// Create an internal error with file and line information.
     pub fn internal(file: impl Into<String>, line: impl Into<u32>) -> Self {
         let file = file.into();
         let line = line.into();
         Self::Internal { file, line }
+    }
+
+    /// Returns true if this error represents an aborted transaction that may be retried.
+    pub fn is_aborted(&self) -> bool {
+        match self {
+            Self::TonicError(status) => status.code() == tonic::Code::Aborted,
+            Self::SpannerSessionError(err) => {
+                matches!(
+                    err.as_ref(),
+                    google_cloud_spanner::session::SessionError::GRPC(status)
+                    if status.code() == tonic::Code::Aborted
+                )
+            }
+            _ => false,
+        }
     }
 }
 
