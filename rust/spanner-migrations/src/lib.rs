@@ -25,6 +25,8 @@ use google_cloud_spanner::session::SessionConfig;
 use runner::MigrationRunner;
 use thiserror::Error;
 
+const ADMIN_RPC_TIMEOUT_SECS: u64 = 30 * 60;
+
 /// Converts a SpannerSessionPoolConfig to the library's SessionConfig.
 fn to_session_config(cfg: &SpannerSessionPoolConfig) -> SessionConfig {
     let mut config = SessionConfig::default();
@@ -44,6 +46,17 @@ fn to_channel_config(cfg: &SpannerChannelConfig) -> ChannelConfig {
         keep_alive_timeout: Some(Duration::from_secs(cfg.keep_alive_timeout_secs)),
         keep_alive_while_idle: Some(cfg.keep_alive_while_idle),
     }
+}
+
+fn apply_admin_channel_config(config: &mut AdminClientConfig, cfg: &SpannerChannelConfig) {
+    // Admin RPCs such as CreateDatabase and UpdateDatabaseDdl routinely run for minutes, so they
+    // need a much larger deadline than the online data-plane RPC timeout.
+    config.timeout = Duration::from_secs(ADMIN_RPC_TIMEOUT_SECS);
+    config.connect_timeout = Duration::from_secs(cfg.connect_timeout_secs);
+    config.http2_keep_alive_interval =
+        Some(Duration::from_secs(cfg.http2_keep_alive_interval_secs));
+    config.keep_alive_timeout = Some(Duration::from_secs(cfg.keep_alive_timeout_secs));
+    config.keep_alive_while_idle = Some(cfg.keep_alive_while_idle);
 }
 
 /// Errors that can occur during migration execution.
@@ -167,15 +180,7 @@ pub async fn run_migrations(
                 .with_auth()
                 .await
                 .map_err(|e| RunMigrationsError::ClientConfigError(e.to_string()))?;
-            admin_client_config.timeout = Duration::from_secs(gcp.channel.timeout_secs);
-            admin_client_config.connect_timeout =
-                Duration::from_secs(gcp.channel.connect_timeout_secs);
-            admin_client_config.http2_keep_alive_interval = Some(Duration::from_secs(
-                gcp.channel.http2_keep_alive_interval_secs,
-            ));
-            admin_client_config.keep_alive_timeout =
-                Some(Duration::from_secs(gcp.channel.keep_alive_timeout_secs));
-            admin_client_config.keep_alive_while_idle = Some(gcp.channel.keep_alive_while_idle);
+            apply_admin_channel_config(&mut admin_client_config, &gcp.channel);
 
             tracing::info!(
                 "Connecting to Spanner database {} in gcp",
@@ -226,4 +231,39 @@ pub async fn run_migrations(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_timeout_is_not_coupled_to_data_rpc_timeout() {
+        let channel_config = SpannerChannelConfig {
+            timeout_secs: 30,
+            connect_timeout_secs: 7,
+            http2_keep_alive_interval_secs: 11,
+            keep_alive_timeout_secs: 13,
+            keep_alive_while_idle: false,
+            ..Default::default()
+        };
+        let mut admin_client_config = AdminClientConfig::default();
+
+        apply_admin_channel_config(&mut admin_client_config, &channel_config);
+
+        assert_eq!(
+            admin_client_config.timeout,
+            Duration::from_secs(ADMIN_RPC_TIMEOUT_SECS)
+        );
+        assert_eq!(admin_client_config.connect_timeout, Duration::from_secs(7));
+        assert_eq!(
+            admin_client_config.http2_keep_alive_interval,
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            admin_client_config.keep_alive_timeout,
+            Some(Duration::from_secs(13))
+        );
+        assert_eq!(admin_client_config.keep_alive_while_idle, Some(false));
+    }
 }
