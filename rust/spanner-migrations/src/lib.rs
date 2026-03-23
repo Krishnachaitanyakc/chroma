@@ -151,7 +151,7 @@ pub async fn run_migrations(
             };
             let admin_client_config = AdminClientConfig {
                 environment: Environment::Emulator(emulator.grpc_endpoint()),
-                timeout: Duration::from_secs(emulator.channel.timeout_secs),
+                timeout: Duration::from_secs(ADMIN_RPC_TIMEOUT_SECS),
                 connect_timeout: Duration::from_secs(emulator.channel.connect_timeout_secs),
                 http2_keep_alive_interval: Some(Duration::from_secs(
                     emulator.channel.http2_keep_alive_interval_secs,
