@@ -145,6 +145,13 @@ impl Error {
     pub fn is_aborted(&self) -> bool {
         match self {
             Self::TonicError(status) => status.code() == tonic::Code::Aborted,
+            Self::SpannerError(err) => {
+                matches!(
+                    err.as_ref(),
+                    google_cloud_spanner::client::Error::GRPC(status)
+                    if status.code() == tonic::Code::Aborted
+                )
+            }
             Self::SpannerSessionError(err) => {
                 matches!(
                     err.as_ref(),
@@ -1141,6 +1148,7 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use google_cloud_spanner::client;
 
     #[test]
     fn paths() {
@@ -1376,5 +1384,19 @@ mod tests {
             max_uuid,
             Some(&FragmentIdentifier::Uuid(FragmentUuid::from_uuid(uuid3)))
         );
+    }
+
+    #[test]
+    fn is_aborted_recognizes_spanner_grpc_aborted() {
+        let err = Error::from(client::Error::GRPC(tonic::Status::aborted("aborted")));
+        assert!(err.is_aborted());
+    }
+
+    #[test]
+    fn is_aborted_ignores_non_aborted_spanner_grpc() {
+        let err = Error::from(client::Error::GRPC(tonic::Status::deadline_exceeded(
+            "deadline exceeded",
+        )));
+        assert!(!err.is_aborted());
     }
 }
